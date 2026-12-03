@@ -1,0 +1,287 @@
+---
+title: "R Notebook"
+output: html_notebook
+---
+```{r}
+knitr::opts_knit$set(
+  root.dir = normalizePath("/home1/byilmaz/490_cluster/analysis_data/")
+)
+```
+
+```{r}
+library(TCGAbiolinks)
+library(SummarizedExperiment)
+library(DESeq2)
+library(ggplot2)
+library(EnhancedVolcano)
+```
+
+```{r}
+clin_query <- GDCquery(
+  project = "TCGA-SKCM",
+  data.category = "Clinical",
+  data.type = "Clinical Supplement",
+  data.format = "BCR Biotab"
+)
+
+# GDCdownload(clin_query)
+
+clinical.BCRtab.all <- GDCprepare(clin_query)
+
+patient_table_name <- grep(
+  "^clinical_patient",
+  names(clinical.BCRtab.all),
+  value = TRUE
+)[1]
+
+clinic <- clinical.BCRtab.all[[patient_table_name]][-c(1,2), ]
+```
+
+```{r}
+rna_query <- GDCquery(
+  project = "TCGA-SKCM",
+  data.category = "Transcriptome Profiling",
+  data.type = "Gene Expression Quantification",
+  workflow.type = "STAR - Counts"
+)
+
+# GDCdownload(rna_query)
+
+rna_se <- GDCprepare(rna_query)
+```
+
+```{r}
+rna_clinical <- as.data.frame(rna_se@colData)
+
+rna_genes <- as.data.frame(
+  rna_se@rowRanges@elementMetadata
+)
+
+rna_counts <- as.data.frame(
+  rna_se@assays@data$unstranded
+)
+
+dim(rna_clinical)
+dim(rna_genes)
+dim(rna_counts)
+```
+
+```{r}
+rna_patient_barcode <- rna_clinical$patient
+
+clinical_match <- match(
+  rna_patient_barcode,
+  clinic$bcr_patient_barcode
+)
+
+sum(!is.na(clinical_match))
+length(clinical_match)
+
+rna_clinical$tumor_status <- clinic$tumor_status[clinical_match]
+
+rna_clinical$submitted_tumor_site <- clinic$submitted_tumor_site[clinical_match]
+
+table(
+  rna_clinical$tumor_status,
+  useNA = "ifany"
+)
+
+table(
+  rna_clinical$submitted_tumor_site,
+  useNA = "ifany"
+)
+```
+
+```{r}
+tumor_mask <- rna_clinical$tumor_status %in% c(
+  "WITH TUMOR",
+  "TUMOR FREE"
+)
+
+tumor_clinical <- rna_clinical[tumor_mask, ]
+
+tumor_counts <- rna_counts[, tumor_mask]
+
+table(tumor_clinical$tumor_status)
+
+dim(tumor_counts)
+dim(tumor_clinical)
+
+sum(duplicated(tumor_clinical$patient))
+```
+
+```{r}
+keep_unique <- !duplicated(tumor_clinical$patient)
+
+tumor_clinical <- tumor_clinical[keep_unique, ]
+
+tumor_counts <- tumor_counts[, keep_unique]
+
+sum(duplicated(tumor_clinical$patient))
+
+dim(tumor_counts)
+dim(tumor_clinical)
+
+gene_mask <- rowSums(tumor_counts) >= 20
+tumor_counts_filtered <- tumor_counts[gene_mask, ]
+dim(tumor_counts_filtered)
+```
+
+```{r}
+tumor_clinical$tumor_status <- factor(
+  tumor_clinical$tumor_status,
+  levels = c(
+    "TUMOR FREE",
+    "WITH TUMOR"
+  )
+)
+
+table(tumor_clinical$tumor_status)
+```
+
+```{r}
+dds_tumor <- DESeqDataSetFromMatrix(
+  countData = round(tumor_counts_filtered),
+  colData = tumor_clinical,
+  design = ~ tumor_status
+)
+
+dds_tumor <- DESeq(dds_tumor)
+```
+
+```{r}
+tumor_results <- results(
+  dds_tumor,
+  contrast = c(
+    "tumor_status",
+    "WITH TUMOR",
+    "TUMOR FREE"
+  )
+)
+
+tumor_results <- as.data.frame(tumor_results)
+
+head(tumor_results)
+```
+
+```{r}
+tumor_results$gene_id <- sub(
+  "\\..*$",
+  "",
+  rownames(tumor_results)
+)
+
+rna_genes$gene_id_clean <- sub(
+  "\\..*$",
+  "",
+  rna_genes$gene_id
+)
+
+tumor_results$gene_name <- rna_genes$gene_name[
+  match(
+    tumor_results$gene_id,
+    rna_genes$gene_id_clean
+  )
+]
+
+mrgprf_result <- tumor_results[
+  tumor_results$gene_name == "MRGPRF",
+]
+
+mrgprf_result
+```
+
+```{r}
+tumor_volcano <- EnhancedVolcano(
+  tumor_results,
+  lab = tumor_results$gene_name,
+  x = "log2FoldChange",
+  y = "padj",
+  title = "SKCM RNA Expression: With Tumor vs Tumor Free",
+  subtitle = "TCGA-SKCM",
+  pCutoff = 0.05,
+  FCcutoff = 1,
+  pointSize = 1,
+  labSize = 3,
+  selectLab = "MRGPRF"
+)
+
+tumor_volcano
+```
+
+```{r}
+ggsave(
+  "SKCM_RNA_WithTumor_vs_TumorFree_volcano.png",
+  plot = tumor_volcano,
+  width = 10,
+  height = 7,
+  dpi = 300
+)
+```
+
+```{r}
+normalized_counts <- counts(
+  dds_tumor,
+  normalized = TRUE
+)
+
+mrgprf_gene_id <- rownames(tumor_results)[
+  tumor_results$gene_name == "MRGPRF"
+]
+
+mrgprf_gene_id
+
+mrgprf_expression <- normalized_counts[
+  mrgprf_gene_id,
+]
+```
+
+```{r}
+mrgprf_plot_data <- data.frame(
+  Tumor_Status = tumor_clinical$tumor_status,
+  Expression = as.numeric(mrgprf_expression)
+)
+
+head(mrgprf_plot_data)
+
+table(mrgprf_plot_data$Tumor_Status)
+```
+
+```{r}
+mrgprf_boxplot <- ggplot(
+  mrgprf_plot_data,
+  aes(
+    x = Tumor_Status,
+    y = log2(Expression + 1),
+    fill = Tumor_Status
+  )
+) +
+  geom_boxplot(
+    outlier.shape = NA
+  ) +
+  geom_jitter(
+    width = 0.15,
+    alpha = 0.3,
+    size = 1
+  ) +
+  xlab("Tumor Status") +
+  ylab("MRGPRF Expression (log2 normalized counts + 1)") +
+  ggtitle("MRGPRF Expression in TCGA-SKCM") +
+  theme_bw() +
+  theme(
+    legend.position = "none"
+  )
+
+mrgprf_boxplot
+```
+
+```{r}
+ggsave(
+  "SKCM_MRGPRF_expression_WithTumor_vs_TumorFree.png",
+  plot = mrgprf_boxplot,
+  width = 8,
+  height = 6,
+  dpi = 300
+)
+```
+
