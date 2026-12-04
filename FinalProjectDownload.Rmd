@@ -313,3 +313,116 @@ ggsave(
 )
 ```
 
+```{r}
+subset(tumor_results, gene_name == "USP45")
+```
+```{r}
+usp45_plot <- ggplot(
+  usp45_data,
+  aes(x = Tumor_Status,
+      y = Expression,
+      fill = Tumor_Status)
+) +
+  geom_boxplot(outlier.shape = NA) +
+  geom_jitter(width = 0.15,
+              alpha = 0.4,
+              size = 1,
+              color = "gray40") +
+  labs(
+    title = "USP45 Expression by Tumor Status",
+    subtitle = "Adjusted p-value = 0.371",
+    x = "Tumor Status",
+    y = "log2(Normalized Counts + 1)"
+  ) +
+  theme_classic() +
+  theme(legend.position = "none")
+
+print(usp45_plot)
+
+ggsave(
+  "outputs/SKCM_USP45_expression_WithTumor_vs_TumorFree.png",
+  plot = usp45_plot,
+  width = 8,
+  height = 6,
+  dpi = 300
+)
+```
+```{r}
+mrgprf_id <- rownames(tumor_results)[
+  which(tumor_results$gene_name == "MRGPRF")
+]
+
+correlation_data <- data.frame(
+  USP45 = log2(norm_counts[usp45_id, ] + 1),
+  MRGPRF = log2(norm_counts[mrgprf_id, ] + 1)
+)
+
+cor.test(
+  correlation_data$USP45,
+  correlation_data$MRGPRF,
+  method = "spearman",
+  exact = FALSE
+)
+```
+
+```{r}
+correlation_plot <- ggplot(
+  correlation_data,
+  aes(x = USP45, y = MRGPRF)
+) +
+  geom_point(alpha = 0.4, color = "gray40") +
+  geom_smooth(method = "lm", color = "blue") +
+  labs(
+    title = "Correlation Between USP45 and MRGPRF Expression",
+    subtitle = "Spearman rho = -0.267, p = 1.274e-08",
+    x = "USP45 Expression (log2 normalized counts + 1)",
+    y = "MRGPRF Expression (log2 normalized counts + 1)"
+  ) +
+  theme_classic()
+
+print(correlation_plot)
+
+ggsave(
+  "outputs/SKCM_USP45_MRGPRF_correlation.png",
+  plot = correlation_plot,
+  width = 8,
+  height = 6,
+  dpi = 300
+)
+```
+
+```{r}
+significant_genes <- subset(
+  tumor_results,
+  !is.na(padj) &
+  padj < 0.05 &
+  abs(log2FoldChange) > 1
+)
+
+significant_genes <- significant_genes[
+  order(significant_genes$padj), 
+]
+
+nrow(significant_genes)
+```
+
+```{r}
+upregulated <- subset(
+  significant_genes,
+  log2FoldChange > 1
+)
+
+downregulated <- subset(
+  significant_genes,
+  log2FoldChange < -1
+)
+
+head(upregulated[, c(
+  "gene_name", "log2FoldChange", "padj"
+)], 30)
+
+head(downregulated[, c(
+  "gene_name", "log2FoldChange", "padj"
+)], 30)
+```
+
