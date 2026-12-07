@@ -71,7 +71,7 @@ cpg_sites <- read.csv('skcm_cpg_sites.csv', row.names = 1)
 #################################################################
 
 #masking out NAs
-na_mask <- !is.na(methylation_clinical$age_at_diagnosis)
+na_mask <- !is.na(methylation_clinical$follow_ups_disease_response)
 methylation_clinical <- methylation_clinical[na_mask,]
 betas_clean <- betas[,na_mask]
 
