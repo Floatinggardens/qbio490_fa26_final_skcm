@@ -3,14 +3,17 @@ title: "SKCM Transcriptomics Analysis"
 output: html_document
 ---
 ```{r}
+# Set root directory with analysis data
 knitr::opts_knit$set(
   root.dir = normalizePath("/home1/byilmaz/490_cluster/analysis_data/")
 )
 ```
 
 ```{r}
+# Assign the project directory
 project_dir <- "/home1/byilmaz/490_cluster/qbio490_fa26_final_skcm"
 
+# Create an output folder for figures
 output_dir <- file.path(project_dir, "outputs")
 
 dir.create(
@@ -21,6 +24,7 @@ dir.create(
 ```
 
 ```{r}
+# Load packages for data, processing, DESeq, and visualizing data
 library(TCGAbiolinks)
 library(SummarizedExperiment)
 library(DESeq2)
@@ -29,6 +33,7 @@ library(EnhancedVolcano)
 ```
 
 ```{r}
+# Query clinical data from SKCM for patient characteristics
 clin_query <- GDCquery(
   project = "TCGA-SKCM",
   data.category = "Clinical",
@@ -40,16 +45,19 @@ clin_query <- GDCquery(
 
 clinical.BCRtab.all <- GDCprepare(clin_query)
 
+# Identify the clinical patient table
 patient_table_name <- grep(
   "^clinical_patient",
   names(clinical.BCRtab.all),
   value = TRUE
 )[1]
 
+# Remove the first two rows containing metadata (not patient records)
 clinic <- clinical.BCRtab.all[[patient_table_name]][-c(1,2), ]
 ```
 
 ```{r}
+# Query RNA-seq gene expression data
 rna_query <- GDCquery(
   project = "TCGA-SKCM",
   data.category = "Transcriptome Profiling",
@@ -63,22 +71,26 @@ rna_se <- GDCprepare(rna_query)
 ```
 
 ```{r}
+# Extract sample metadata, gene annotations, and RNA-seq counts
 rna_clinical <- as.data.frame(colData(rna_se))
 
 rna_genes <- as.data.frame(rowRanges(rna_se))
 
 rna_counts <- assay(rna_se, "unstranded")
 
+# Get dimensions of the datasets
 dim(rna_clinical)
 dim(rna_genes)
 dim(rna_counts)
 
+# Check if the RNA-seq counts and sample metadata are in the same order
 stopifnot(
   identical(colnames(rna_counts), rownames(rna_clinical))
 )
 ```
 
 ```{r}
+# Match the RNA-seq samples to the clinical records using patient barcodes
 rna_patient_barcode <- rna_clinical$patient
 
 clinical_match <- match(
@@ -86,6 +98,7 @@ clinical_match <- match(
   clinic$bcr_patient_barcode
 )
 
+# Assign tumor status and anatomical tumor location to each RNA-seq sample
 rna_clinical$tumor_status <- clinic$tumor_status[
   clinical_match
 ]
@@ -94,9 +107,11 @@ rna_clinical$submitted_tumor_site <- clinic$submitted_tumor_site[
   clinical_match
 ]
 
+# Check how many RNA-seq samples were matched to clinical records successfully
 sum(!is.na(clinical_match))
 length(clinical_match)
 
+# Get the distribution of tumor status and anatomical location (with missing values too)
 table(
   rna_clinical$tumor_status, 
   useNA = "ifany"
@@ -108,15 +123,18 @@ table(
 ```
 
 ```{r}
+# Keep only samples classified as With Tumor or Tumor Free
 tumor_mask <- rna_clinical$tumor_status %in% c(
   "WITH TUMOR",
   "TUMOR FREE"
 )
 
+# Apply the filter to clinical records and RNA-seq counts
 tumor_clinical <- rna_clinical[tumor_mask, ]
 
 tumor_counts <- rna_counts[, tumor_mask, drop = FALSE]
 
+# Check group sizes and dataset dimensions after the filter
 table(tumor_clinical$tumor_status)
 
 dim(tumor_counts)
@@ -124,27 +142,32 @@ dim(tumor_clinical)
 ```
 
 ```{r}
+# Retain only the first sample for each patient to avoid duplicates of patients 
 keep_unique <- !duplicated(tumor_clinical$patient)
 
 tumor_clinical <- tumor_clinical[keep_unique, ]
 
 tumor_counts <- tumor_counts[, keep_unique, drop = FALSE]
 
+# Check that no duplicate patient observations remain
 sum(duplicated(tumor_clinical$patient))
 
 dim(tumor_counts)
 dim(tumor_clinical)
 
+# Exclude gene level features with less than 20 total read counts
 gene_mask <- rowSums(tumor_counts) >= 20
 
 tumor_counts_filtered <- tumor_counts[
   gene_mask, , drop = FALSE
 ]
 
+# Check the number of retained gene level features and patient samples
 dim(tumor_counts_filtered)
 ```
 
 ```{r}
+# Set Tumor Free as reference group for DESeq
 tumor_clinical$tumor_status <- factor(
   tumor_clinical$tumor_status,
   levels = c(
@@ -153,10 +176,12 @@ tumor_clinical$tumor_status <- factor(
   )
 )
 
+# Reorder matrix to match clinical metadata
 tumor_counts_filtered <- tumor_counts_filtered[
   , rownames(tumor_clinical), drop = FALSE
 ]
 
+# Check that the sample identifiers are aligned after filter
 stopifnot(
   identical(
     colnames(tumor_counts_filtered),
@@ -164,20 +189,25 @@ stopifnot(
   )
 )
 
+# Check the final number of patients in each tumor status group
 table(tumor_clinical$tumor_status)
 ```
 
 ```{r}
+# Construct the DESeq2 dataset using tumor status as explanatory variable
 dds_tumor <- DESeqDataSetFromMatrix(
   countData = round(tumor_counts_filtered),
   colData = tumor_clinical,
   design = ~ tumor_status
 )
 
+# Perform DESeq2
 dds_tumor <- DESeq(dds_tumor)
 ```
 
 ```{r}
+# Compare gene expression in With Tumor patients relative to Tumor Free
+# Negative fold change = lower expression in With Tumor patients, Positive fold change = higher expression in With Tumor patients
 tumor_results <- results(
   dds_tumor,
   contrast = c(
@@ -193,6 +223,7 @@ head(tumor_results)
 ```
 
 ```{r}
+# Remove Ensembl version suffix to match DESeq results with gene annotation
 tumor_results$gene_id <- sub(
   "\\..*$",
   "",
@@ -205,6 +236,7 @@ rna_genes$gene_id_clean <- sub(
   rna_genes$gene_id
 )
 
+# Assign gene names to Ensembl gene identifiers
 tumor_results$gene_name <- rna_genes$gene_name[
   match(
     tumor_results$gene_id,
@@ -212,6 +244,7 @@ tumor_results$gene_name <- rna_genes$gene_name[
   )
 ]
 
+# Extract differential expression results for MrgprF
 mrgprf_result <- tumor_results[
   tumor_results$gene_name == "MRGPRF",
 ]
@@ -220,6 +253,7 @@ mrgprf_result
 ```
 
 ```{r}
+# Create volcano plot to visualize differential gene expression between tumor status groups (use adjusted p-value threshold of 0.05, absolute log2 fold change threshold of 1), label MrgprF
 tumor_volcano <- EnhancedVolcano(
   tumor_results,
   lab = tumor_results$gene_name,
@@ -239,6 +273,7 @@ tumor_volcano
 
 ```{r}
 ggsave(
+  output_dir,
   "SKCM_RNA_WithTumor_vs_TumorFree_volcano.png",
   plot = tumor_volcano,
   width = 10,
@@ -248,23 +283,27 @@ ggsave(
 ```
 
 ```{r}
+# Extract DESeq2 normalized expression counts 
 normalized_counts <- counts(
   dds_tumor,
   normalized = TRUE
 )
 
+# Identify the Ensembl gene identifier that corresponds to MrgprF
 mrgprf_gene_id <- rownames(tumor_results)[
   tumor_results$gene_name == "MRGPRF"
 ]
 
 mrgprf_gene_id
 
+# Extract normalized MrgprF expression across patient samples
 mrgprf_expression <- normalized_counts[
   mrgprf_gene_id,
 ]
 ```
 
 ```{r}
+# Combine MrgprF expression values with clinical tumor status for visualizing
 mrgprf_plot_data <- data.frame(
   Tumor_Status = tumor_clinical$tumor_status,
   Expression = as.numeric(mrgprf_expression)
@@ -276,6 +315,7 @@ table(mrgprf_plot_data$Tumor_Status)
 ```
 
 ```{r}
+# Compare the distribution of MrgprF expression between Tumor Free and With Tumor patients, apply log2 transformation to reduce skew and add one to retain zero expression values)
 mrgprf_boxplot <- ggplot(
   mrgprf_plot_data,
   aes(
@@ -305,6 +345,7 @@ mrgprf_boxplot
 
 ```{r}
 ggsave(
+  output_dir,
   "SKCM_MRGPRF_expression_WithTumor_vs_TumorFree.png",
   plot = mrgprf_boxplot,
   width = 8,
@@ -314,9 +355,11 @@ ggsave(
 ```
 
 ```{r}
+# Look into USP45 differential expression
 subset(tumor_results, gene_name == "USP45")
 ```
 ```{r}
+# Compare normalized USP45 expression between TUmor Free and With Tumor patients, display adjusted p-value
 usp45_plot <- ggplot(
   usp45_data,
   aes(x = Tumor_Status,
@@ -348,15 +391,18 @@ ggsave(
 )
 ```
 ```{r}
+# Identify the gene identifier corresponding to MRGPRF
 mrgprf_id <- rownames(tumor_results)[
   which(tumor_results$gene_name == "MRGPRF")
 ]
 
+# Combine log2 transformed normalized USP45 and MRGPRF expression values across the patients
 correlation_data <- data.frame(
   USP45 = log2(norm_counts[usp45_id, ] + 1),
   MRGPRF = log2(norm_counts[mrgprf_id, ] + 1)
 )
 
+# Use Spearman rank correlation to determine the strength, direction, and statistical significance of the association between the two genes
 cor.test(
   correlation_data$USP45,
   correlation_data$MRGPRF,
@@ -366,6 +412,7 @@ cor.test(
 ```
 
 ```{r}
+# Visualize the relationship between USP45 and MrgprF mRNA expression (use fitted linear regression and confidence interval)
 correlation_plot <- ggplot(
   correlation_data,
   aes(x = USP45, y = MRGPRF)
@@ -392,6 +439,7 @@ ggsave(
 ```
 
 ```{r}
+# Identify differentially expressed genes meeting both statistical significance and fold change (excluding genes with missing adjusted p-values)
 significant_genes <- subset(
   tumor_results,
   !is.na(padj) &
@@ -399,28 +447,34 @@ significant_genes <- subset(
   abs(log2FoldChange) > 1
 )
 
+# Rank significant genes by adjusted p-value
 significant_genes <- significant_genes[
   order(significant_genes$padj), 
 ]
 
+# Determine the total number of genes meeting both thresholds
 nrow(significant_genes)
 ```
 
 ```{r}
+# Identify significantly upregulated genes in With Tumor patients
 upregulated <- subset(
   significant_genes,
   log2FoldChange > 1
 )
 
+# Identify significantly downregulated genes in With Tumor patients
 downregulated <- subset(
   significant_genes,
   log2FoldChange < -1
 )
 
+# Display the 30 most statistically significant upregulated genes
 head(upregulated[, c(
   "gene_name", "log2FoldChange", "padj"
 )], 30)
 
+# Display the 30 most statistically significant downregulated genes
 head(downregulated[, c(
   "gene_name", "log2FoldChange", "padj"
 )], 30)
